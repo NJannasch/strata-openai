@@ -1,0 +1,5 @@
+/strata-openai
+*.exe
+*.test
+*.out
+dist/
