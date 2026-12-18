@@ -195,6 +195,7 @@ Built from branch [`mistral5-nano-sm86`](https://github.com/NJannasch/Strata/tre
 | `--reasoning-effort` | `low` | Default thinking budget (`none`/`off`, `low`, `medium`, `high`, `max`/`xhigh`) |
 | `--batch-slots` | `0` | Concurrent `BGEN` slots (`0` auto-detects from engine `INFO batch_slots`) |
 | `--solo-fast-path` | `auto` | Dispatch single requests via `GEN` so DFlash 2 / MTP runs (`auto`, `true`, `false`) |
+| `--solo-coalesce` | `10ms` | Hold an idle request briefly on multi-slot servers before exclusive solo `GEN` so simultaneous bursts batch via `BGEN` (`0` disables) |
 | `--auto-restart` | `true` | Automatically respawn the Strata C++ subprocess if it exits unexpectedly |
 | `--api-key` | `""` | Optional Bearer token required on `/v1/*` routes (`/health` stays unauthenticated) |
 

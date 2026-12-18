@@ -71,6 +71,7 @@ func main() {
 	dialect := flag.String("dialect", "auto", "Chat/tool dialect: auto, nemochonk (Mistral v15), or qwen4 (ChatML)")
 	batchSlots := flag.Int("batch-slots", 0, "Concurrent BGEN batch slots (0 = auto-detect from engine INFO batch_slots)")
 	soloFast := flag.String("solo-fast-path", "auto", "Use GEN on slot 0 when idle for MTP/DFlash speed: auto, true, or false")
+	soloCoalesce := flag.Duration("solo-coalesce", 10*time.Millisecond, "Hold an idle request briefly before entering exclusive solo GEN so simultaneous bursts batch via BGEN (0 disables)")
 	autoRestart := flag.Bool("auto-restart", true, "Automatically respawn the Strata engine process if it exits unexpectedly")
 	passModel := flag.Bool("pass-model-flag", true, "Pass --model <path> to engine binary (set false for strata --pack/--native)")
 	effort := flag.String("reasoning-effort", "low", "Default Mistral v15 reasoning_effort (low, high, max)")
@@ -105,6 +106,7 @@ func main() {
 	proc, err := engine.Start(*binPath, engModel, extraArgs, engine.Options{
 		BatchSlots:   *batchSlots,
 		SoloFastPath: *soloFast,
+		SoloCoalesce: *soloCoalesce,
 		AutoRestart:  *autoRestart,
 	})
 	if err != nil {

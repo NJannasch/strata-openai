@@ -69,9 +69,10 @@ type Runner interface {
 
 // Options configures how Process manages the Strata child process.
 type Options struct {
-	BatchSlots   int    // <=0: auto-detect from INFO batch_slots (default 1)
-	SoloFastPath string // "auto", "true", or "false"
-	AutoRestart  bool   // respawn child process automatically if it exits unexpectedly
+	BatchSlots   int           // <=0: auto-detect from INFO batch_slots (default 1)
+	SoloFastPath string        // "auto", "true", or "false"
+	SoloCoalesce time.Duration // wait briefly before committing an idle multi-slot engine to exclusive solo GEN (0 = immediate)
+	AutoRestart  bool          // respawn child process automatically if it exits unexpectedly
 }
 
 type slotState struct {
@@ -125,6 +126,7 @@ type Process struct {
 	useClock     uint64
 	active       map[int]*activeJob
 	soloJob      *activeJob
+	soloPending  bool
 	waiters      int
 	readerErr    error
 }
@@ -269,14 +271,15 @@ func (p *Process) spawnAndWaitReady() error {
 			p.slots = make([]slotState, slots)
 			p.active = make(map[int]*activeJob, slots)
 			p.soloJob = nil
+			p.soloPending = false
 			p.ready = true
 			p.readerErr = nil
 			p.cond.Broadcast()
 			p.mu.Unlock()
 
 			go p.readLoop()
-			log.Printf("[engine] READY max_ctx=%d eos_id=%d batch_slots=%d q4_lite=%v solo_fast=%v",
-				info.MaxCtx, info.EOSID, slots, info.IsQ4Lite, soloFast)
+			log.Printf("[engine] READY max_ctx=%d eos_id=%d batch_slots=%d q4_lite=%v solo_fast=%v solo_coalesce=%s",
+				info.MaxCtx, info.EOSID, slots, info.IsQ4Lite, soloFast, p.opts.SoloCoalesce)
 			return nil
 		}
 		if strings.HasPrefix(line, "ERR ") {
@@ -691,7 +694,7 @@ func ValidateParam(k, v string) error {
 // If forceSolo is true (e.g. vision requests), waits until all slots are idle and runs GEN on slot 0.
 // Must be called with p.mu held.
 func (p *Process) pickSlotLocked(promptIDs []int, forceSolo bool, paramSig string) (slot int, useSolo bool, ok bool) {
-	if p.soloJob != nil {
+	if p.soloJob != nil || p.soloPending {
 		return -1, false, false
 	}
 	if forceSolo {
@@ -795,13 +798,20 @@ func (p *Process) Generate(ctx context.Context, params GenParams, onToken func(t
 	// Acquire a slot (waiting cleanly if all slots are busy or solo GEN is running).
 	p.mu.Lock()
 	p.waiters++
+	if p.soloPending {
+		// Another request is waiting in the solo burst-coalescing window; wake it
+		// immediately so simultaneous requests enter concurrent BGEN together.
+		p.cond.Broadcast()
+	}
 	stopWatch := context.AfterFunc(ctx, func() {
 		p.mu.Lock()
 		p.cond.Broadcast()
 		p.mu.Unlock()
 	})
+	forceSolo := len(params.Images) > 0
 	var slot int
 	var useSolo bool
+	var coalesced bool
 	for {
 		if p.closed || !p.ready {
 			p.waiters--
@@ -818,8 +828,30 @@ func (p *Process) Generate(ctx context.Context, params GenParams, onToken func(t
 		var ok bool
 		// Temporarily exclude ourselves from waiters when evaluating soloFastPath.
 		p.waiters--
-		slot, useSolo, ok = p.pickSlotLocked(params.PromptIDs, len(params.Images) > 0, paramSig)
+		slot, useSolo, ok = p.pickSlotLocked(params.PromptIDs, forceSolo, paramSig)
 		if ok {
+			if useSolo && !forceSolo && !coalesced && p.batchSlots > 1 && p.opts.SoloCoalesce > 0 {
+				// Hold briefly before committing an idle multi-slot engine to exclusive
+				// solo GEN so simultaneous multi-agent bursts enter concurrent BGEN
+				// instead of head-of-line stalling behind request #1.
+				coalesced = true
+				p.waiters++
+				p.soloPending = true
+				var timerFired bool
+				timer := time.AfterFunc(p.opts.SoloCoalesce, func() {
+					p.mu.Lock()
+					timerFired = true
+					p.cond.Broadcast()
+					p.mu.Unlock()
+				})
+				for !timerFired && p.waiters <= 1 && !p.closed && p.ready && ctx.Err() == nil {
+					p.cond.Wait()
+				}
+				timer.Stop()
+				p.soloPending = false
+				p.cond.Broadcast()
+				continue
+			}
 			break
 		}
 		p.waiters++
